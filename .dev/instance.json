@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "projectRoot": "d:/github/codebuff-next",
+  "instanceId": "26ecaf2c",
+  "composeProject": "codebuff-26ecaf2c",
+  "slot": 5548,
+  "ports": {
+    "app": 53288,
+    "postgres": 53289,
+    "garageS3": 53290,
+    "garageRpc": 53291,
+    "garageWeb": 53292,
+    "garageAdmin": 53293
+  },
+  "secrets": {
+    "postgresPassword": "ENBfoiwxZZb25kOqx8H6T0jo3gyiB-nd",
+    "betterAuthSecret": "c3f8756502a2f2febaf4c111ff264e20b1d0613c2d46bf63aeb95554a5aa3753",
+    "garageAccessKeyId": "GKaf5419fee12ced23baaa4915",
+    "garageSecretAccessKey": "35c23e9ba719eb431402c7db73c2df82cca811a9d1a5dec801fd1423ae7a9ba4",
+    "garageAdminToken": "56e86e22c4e5ae30fe544d14f2c89ef852f451f8f65d06ddc840789fe2f6d76a"
+  }
+}

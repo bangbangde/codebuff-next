@@ -21,46 +21,27 @@ CQ’s Lab 的 Next.js 应用，使用 App Router、TypeScript、Tailwind CSS、
 
 ## 本地开发
 
-Compose 只提供 PostgreSQL 和 Garage；应用、迁移与首次账户初始化在宿主机显式运行：
+仓库为每个 checkout 或 Git worktree 生成独立的 Compose project、端口、PostgreSQL 数据卷和 Garage 数据卷。首次使用只需：
 
 ```powershell
-Copy-Item .env.runtime.example .env.local
-Copy-Item .env.dev.example .env.dev
 pnpm install --frozen-lockfile
-docker compose --env-file .env.dev -f docker-compose-dev.yml up --detach --wait
-pnpm db:migrate
-pnpm auth:bootstrap
-pnpm dev
+pnpm local:bootstrap
+pnpm local:dev
 ```
 
-`pnpm auth:bootstrap` 仅用于首次创建本地管理员。日常开发只需启动基础设施与应用：
+`local:bootstrap` 会生成被 Git 忽略的 `.dev/` 实例配置，启动并等待 PostgreSQL/Garage，执行完整 migration，并幂等初始化本地管理员。重复执行是安全的。
+
+Next.js 默认在宿主机运行，以避免 Windows/macOS Docker 文件系统对 HMR 的影响。需要完整容器环境时使用：
 
 ```powershell
-docker compose --env-file .env.dev -f docker-compose-dev.yml up --detach --wait
-pnpm dev
+pnpm local:container:dev
 ```
 
-`.env.local` 只保存应用运行时及宿主机数据库工具所需配置；Next.js 会自动读取它，`pnpm db:migrate` 也会显式加载它。`.env.dev` 只保存本地 Compose 与一次性管理员初始化配置，Compose 必须通过 `--env-file .env.dev` 显式读取，`pnpm auth:bootstrap` 会同时加载 `.env.local` 和 `.env.dev`。
-
-从旧配置升级时，把原 `.env` 中的应用运行时值迁入 `.env.local`，把 Compose 端口与 `AUTH_BOOTSTRAP_*` 迁入 `.env.dev`，确认新命令可用后再自行移除旧 `.env`。不要长期保留两份配置；Next.js 仍会读取 `.env`，同名变量可能掩盖分层错误。
-
-本地环境刻意让 `.env.dev` 的 `DEV_POSTGRES_USER` 同时承担数据库 owner、应用与迁移账号；`.env.local` 中的 `PG_USER` 和密码必须与之保持一致。生产环境必须拆分最小权限角色。PostgreSQL 官方镜像只在数据卷为空时应用初始化账号，修改环境文件不会重写已有卷内角色与密码。
-
-Garage 会幂等初始化 `.env.dev` 指定的私有桶与应用写入密钥。`.env.dev.example` 的固定凭据只适用于绑定 loopback 的本地环境；`.env.local` 中的 `OBJECT_STORAGE_BUCKET`、Access Key 和 Secret 必须与 Garage bootstrap 值保持一致。生产必须注入独立凭据，浏览器与 API 响应不得暴露访问密钥或 Garage endpoint。
+本地开发专属的 Compose、Docker 和编排代码集中在 [`local-development/`](local-development/)；跨环境使用的构建、迁移和初始化脚本位于 [`scripts/`](scripts/)。完整命令、运行模式、诊断和清理说明见 [`docs/local-development.md`](docs/local-development.md)，本地与生产的变量边界和部署命令矩阵见 [`docs/environment-variables.md`](docs/environment-variables.md)。正常 worktree 流程不复制 `.env` 文件；隔离所需的运行配置由本地开发 CLI 生成。
 
 ## 数据库与迁移
 
-数据库使用 Drizzle ORM、`pg` 连接池和 PostgreSQL 18。应用与迁移器只在真正访问数据库时读取配置，所以构建不要求数据库连通性。
-
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `PG_USER` | 无 | 必填；本地复用全能账号，生产按阶段注入 |
-| `PG_PWD` | 无 | 必填；不得写入日志 |
-| `PG_HOST` | `postgres` | 非生产环境可覆盖 |
-| `PG_PORT` | `5432` | 非生产环境可覆盖 |
-| `PG_DB` | `codebuff_next` | 非生产环境可覆盖 |
-| `PG_POOL_MAX` | `5` | 应用连接池上限 |
-| `PG_CONNECTION_TIMEOUT_MS` | `10000` | 连接超时，单位毫秒 |
+数据库使用 Drizzle ORM、`pg` 连接池和 PostgreSQL 18。应用与迁移器只在真正访问数据库时读取配置，所以构建不要求数据库连通性。生产环境应为常驻应用和迁移任务分别注入所需数据库凭据，完整变量契约见 [`docs/environment-variables.md`](docs/environment-variables.md)。
 
 认证 schema 与 SQL migration 都是版本化产物：
 
@@ -70,7 +51,7 @@ pnpm db:generate
 pnpm db:migrate
 ```
 
-提交结构变更时需共同审查 `lib/db/schema/`、`drizzle/*.sql` 与 `drizzle/meta/`。生产禁止使用 `drizzle-kit push`，迁移由镜像内的 `runtime-tools/db/migrate.cjs` 在应用切换前执行。
+提交结构变更时需共同审查 `lib/db/schema/`、`drizzle/*.sql` 与 `drizzle/meta/`。生产禁止使用 `drizzle-kit push`，迁移由镜像内的 `.build/deploy.mjs migrate` 在应用切换前执行。
 
 ## Notes 与资产
 
@@ -78,15 +59,20 @@ pnpm db:migrate
 
 资产上传由服务端校验文件签名，单文件上限 10 MiB，接受 JPEG、PNG、WebP、GIF、AVIF 与 PDF。对象键由服务端生成，Garage 写入成功但数据库落库失败时会 best-effort 回滚。公开资产路由只为已发布 Note 提供其所属资产，不暴露存储凭据。
 
-对象存储运行时需要：
+业务所需 bucket 在 `lib/object-storage/schema.mjs` 中声明。`pnpm garage:initialize` 会先构建部署 CLI，再通过 Garage v1 Admin API 幂等导入外部配置的 `OBJECT_STORAGE_ACCESS_KEY_ID` 与 `OBJECT_STORAGE_SECRET_ACCESS_KEY`、创建这些 bucket，并将运行时 key 权限收敛为 read/write（显式禁止创建 bucket 和 owner 权限）。如果 key 已存在，初始化器会校验 secret 一致而不会覆盖。Garage 将 ImportKey 定位为迁移与备份恢复能力；这里只用于恢复部署系统持有的固定 Garage 格式凭据，不能当作任意 key ID 生成器，也不能跨集群复用凭据。
 
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `OBJECT_STORAGE_ENDPOINT` | 无 | 必填；服务端可访问的绝对 URL |
-| `OBJECT_STORAGE_REGION` | `garage` | S3 兼容区域标识 |
-| `OBJECT_STORAGE_BUCKET` | 无 | 必填；私有应用资产桶 |
-| `OBJECT_STORAGE_ACCESS_KEY_ID` | 无 | 必填；最小权限访问密钥 |
-| `OBJECT_STORAGE_SECRET_ACCESS_KEY` | 无 | 必填；不得写入日志或响应 |
+Garage Admin token 只注入一次性部署任务，常驻应用只接收最小权限的对象存储运行时凭据。各进程的精确变量集合、格式和轮换方式见 [`docs/environment-variables.md`](docs/environment-variables.md)。
+
+构建后的统一部署入口为 `.build/deploy.mjs`：
+
+```bash
+node .build/deploy.mjs prepare             # 数据库迁移 + Garage 初始化
+node .build/deploy.mjs migrate
+node .build/deploy.mjs garage:initialize
+node .build/deploy.mjs auth:bootstrap
+```
+
+其中 `prepare` 适合应用切换前的一次性部署任务；Garage 运行时 key 的幂等导入属于 Garage 初始化，应用管理员创建仍是独立的凭据引导步骤，不属于每次生产部署。
 
 迁移期间应用仍兼容对应的 `ARTICLE_S3_*` 旧变量；新配置只应使用 `OBJECT_STORAGE_*`。实体 Bucket 不随变量改名而自动迁移。
 
@@ -96,15 +82,7 @@ pnpm db:migrate
 
 Passkey 注册与登录要求用户验证。密码登录可进入 TOTP/恢复码流程；Passkey 登录成功后不重复进入 TOTP。Passkey 管理要求最近 10 分钟内建立的 Session，且不能移除账户最后一个登录方式。
 
-认证运行时需要：
-
-| 环境变量 | 说明 |
-| --- | --- |
-| `BETTER_AUTH_URL` | 公开 origin；生产必须 HTTPS |
-| `PASSKEY_RP_ID` | 必须等于公开 hostname 或其可注册父域 |
-| `BETTER_AUTH_SECRETS` | 版本化密钥列表；首项写入新数据 |
-
-Home 与 Notes 会查询 PostgreSQL；`/me` 只执行静态重定向，`/sign-in` 的初始渲染不依赖数据库。认证 API、Admin Notes 编辑器与账户设置会初始化认证运行时。
+认证运行时变量和管理员引导变量必须分开注入，完整契约见 [`docs/environment-variables.md`](docs/environment-variables.md)。Home 与 Notes 会查询 PostgreSQL；`/me` 只执行静态重定向，`/sign-in` 的初始渲染不依赖数据库。认证 API、Admin Notes 编辑器与账户设置会初始化认证运行时。
 
 ## 校验基线
 
